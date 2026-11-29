@@ -156,8 +156,20 @@ Use topic-specific visual explanations.
 
 Do not use generic diagrams repeated across scenes.
 
-Do not use cartoon characters, robots, mascots,
-or unrelated decorative pictures.
+Use cartoon characters when they help teach the concept.
+
+A friendly cartoon teacher may appear in scenes to:
+- Introduce a new concept.
+- Point towards important diagrams.
+- Explain difficult ideas.
+- React to important discoveries.
+- Guide students through a process.
+
+Use topic-specific cartoon characters and objects
+when they improve understanding.
+
+Characters must be relevant to the lesson.
+Do not use decorative characters without a teaching purpose.
 
 ==================================================
 4. SCENE DESIGN
@@ -200,7 +212,7 @@ Keep labels short and readable.
 Allowed object types:
 
 rectangle, circle, arrow, line, text,
-image_placeholder, triangle.
+image_placeholder, triangle, cartoon_teacher.
 
 Allowed animation actions:
 
@@ -618,6 +630,240 @@ def get_object_boxes(scene, scene_time):
 # DRAW INDIVIDUAL OBJECTS
 # --------------------------------------------------
 
+
+def draw_cartoon_character(draw, box, scene_time=0):
+    """
+    Draw a friendly animated cartoon teacher.
+    The arms and body move continuously over time.
+    """
+
+    center_x, center_y, width, height = box
+
+    scale = min(width / 180, height / 220)
+    scale = max(0.45, min(scale, 1.5))
+
+    # Gentle body bounce
+    bounce = math.sin(scene_time * 3.5) * 4 * scale
+
+    cx = center_x
+    cy = center_y + bounce
+
+    skin = (255, 205, 165)
+    hair = (65, 42, 35)
+    shirt = (65, 125, 225)
+    trousers = (40, 55, 90)
+    white = (255, 255, 255)
+    black = (35, 35, 45)
+
+    def oval(x1, y1, x2, y2, fill, outline=None, w=2):
+        draw.ellipse(
+            (x1, y1, x2, y2),
+            fill=fill,
+            outline=outline,
+            width=w,
+        )
+
+    def line(points, fill, w):
+        draw.line(
+            points,
+            fill=fill,
+            width=max(2, int(w)),
+            joint="curve",
+        )
+
+    # Legs
+    leg_top = cy + 45 * scale
+    leg_bottom = cy + 100 * scale
+
+    line(
+        [
+            (cx - 18 * scale, leg_top),
+            (cx - 24 * scale, leg_bottom),
+        ],
+        trousers,
+        13 * scale,
+    )
+
+    line(
+        [
+            (cx + 18 * scale, leg_top),
+            (cx + 24 * scale, leg_bottom),
+        ],
+        trousers,
+        13 * scale,
+    )
+
+    # Shoes
+    oval(
+        cx - 42 * scale,
+        leg_bottom - 5 * scale,
+        cx - 10 * scale,
+        leg_bottom + 10 * scale,
+        black,
+    )
+
+    oval(
+        cx + 10 * scale,
+        leg_bottom - 5 * scale,
+        cx + 42 * scale,
+        leg_bottom + 10 * scale,
+        black,
+    )
+
+    # Animated arms
+    arm_swing = math.sin(scene_time * 4) * 18 * scale
+
+    shoulder_y = cy - 5 * scale
+
+    line(
+        [
+            (cx - 35 * scale, shoulder_y),
+            (cx - 55 * scale, shoulder_y + 30 * scale),
+            (cx - 60 * scale, shoulder_y + 48 * scale),
+        ],
+        skin,
+        15 * scale,
+    )
+
+    line(
+        [
+            (cx + 35 * scale, shoulder_y),
+            (cx + 55 * scale, shoulder_y + arm_swing),
+            (cx + 70 * scale, shoulder_y - 25 * scale + arm_swing),
+        ],
+        skin,
+        15 * scale,
+    )
+
+    # Hands
+    oval(
+        cx - 68 * scale,
+        shoulder_y + 40 * scale,
+        cx - 52 * scale,
+        shoulder_y + 56 * scale,
+        skin,
+    )
+
+    oval(
+        cx + 62 * scale,
+        shoulder_y - 34 * scale + arm_swing,
+        cx + 78 * scale,
+        shoulder_y - 18 * scale + arm_swing,
+        skin,
+    )
+
+    # Shirt / body
+    draw.rounded_rectangle(
+        (
+            cx - 42 * scale,
+            cy - 25 * scale,
+            cx + 42 * scale,
+            cy + 55 * scale,
+        ),
+        radius=int(18 * scale),
+        fill=shirt,
+        outline=white,
+        width=max(1, int(2 * scale)),
+    )
+
+    # Neck
+    draw.rectangle(
+        (
+            cx - 10 * scale,
+            cy - 48 * scale,
+            cx + 10 * scale,
+            cy - 20 * scale,
+        ),
+        fill=skin,
+    )
+
+    # Ears
+    oval(
+        cx - 39 * scale,
+        cy - 95 * scale,
+        cx - 23 * scale,
+        cy - 65 * scale,
+        skin,
+    )
+
+    oval(
+        cx + 23 * scale,
+        cy - 95 * scale,
+        cx + 39 * scale,
+        cy - 65 * scale,
+        skin,
+    )
+
+    # Face
+    oval(
+        cx - 34 * scale,
+        cy - 115 * scale,
+        cx + 34 * scale,
+        cy - 42 * scale,
+        skin,
+        hair,
+        max(1, int(2 * scale)),
+    )
+
+    # Hair
+    oval(
+        cx - 34 * scale,
+        cy - 119 * scale,
+        cx + 34 * scale,
+        cy - 87 * scale,
+        hair,
+    )
+
+    # Eyes
+    eye_y = cy - 85 * scale
+
+    oval(
+        cx - 19 * scale,
+        eye_y,
+        cx - 9 * scale,
+        eye_y + 12 * scale,
+        white,
+    )
+
+    oval(
+        cx + 9 * scale,
+        eye_y,
+        cx + 19 * scale,
+        eye_y + 12 * scale,
+        white,
+    )
+
+    oval(
+        cx - 15 * scale,
+        eye_y + 3 * scale,
+        cx - 10 * scale,
+        eye_y + 9 * scale,
+        black,
+    )
+
+    oval(
+        cx + 10 * scale,
+        eye_y + 3 * scale,
+        cx + 15 * scale,
+        eye_y + 9 * scale,
+        black,
+    )
+
+    # Smile
+    draw.arc(
+        (
+            cx - 15 * scale,
+            cy - 83 * scale,
+            cx + 15 * scale,
+            cy - 55 * scale,
+        ),
+        start=10,
+        end=170,
+        fill=(130, 45, 45),
+        width=max(2, int(3 * scale)),
+    )
+
+
 def draw_arrow(draw, x1, y1, x2, y2, color, width=6):
     draw.line(
         (x1, y1, x2, y2),
@@ -651,6 +897,7 @@ def draw_visual_object(
     obj,
     box,
     highlighted=False,
+    scene_time=0,
 ):
     center_x, center_y, width, height = box
 
@@ -666,9 +913,17 @@ def draw_visual_object(
     color = get_color(obj.get("color"))
     outline = (255, 220, 100) if highlighted else (225, 237, 255)
     outline_width = 6 if highlighted else 3
-
     object_type = obj.get("type", "rectangle")
     label = str(obj.get("label", ""))[:55]
+
+    # Draw an animated cartoon teacher.
+    if object_type in ("cartoon_teacher", "teacher"):
+        draw_cartoon_character(
+            draw,
+            (center_x, center_y, width, height),
+            scene_time,
+        )
+        return
 
     if object_type == "circle":
         draw.ellipse(
@@ -956,6 +1211,7 @@ def create_animation_frame(
             obj,
             box,
             highlighted,
+            scene_time,
         )
 
     # Short on-screen labels

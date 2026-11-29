@@ -30,7 +30,7 @@ def generate_audio(text: str, output_path: str):
     audio = client.tts.convert(
         text=expressive_text,
         reference_id=VOICE_ID,
-        model="s2.1-pro",
+        model="s2.1-pro-free",
         format="mp3",
         speed=1.0,
     )
