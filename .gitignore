@@ -7,3 +7,5 @@ node_modules/
 dist/
 .env.local
 backend/uploads/
+# Generated Remotion videos
+remotion-renderer/*.mp4

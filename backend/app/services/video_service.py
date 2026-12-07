@@ -1,4 +1,4 @@
-
+import copy
 import json
 import math
 import os
@@ -6,6 +6,7 @@ import subprocess
 import tempfile
 import textwrap
 from pathlib import Path
+import re
 
 from PIL import Image, ImageDraw, ImageFont
 from google import genai
@@ -1088,6 +1089,39 @@ def draw_visual_object(
 # --------------------------------------------------
 # DRAW COMPLETE ANIMATION FRAME
 # --------------------------------------------------
+def get_caption_for_time(narration, duration, scene_time):
+    """Return the narration caption for the current scene time."""
+
+    sentences = re.split(r"(?<=[.!?])\s+", narration.strip())
+
+    chunks = []
+
+    for sentence in sentences:
+        words = sentence.split()
+
+        for index in range(0, len(words), 9):
+            chunk = " ".join(words[index:index + 9])
+
+            if chunk:
+                chunks.append(chunk)
+
+    if not chunks:
+        return ""
+
+    weights = [len(chunk) for chunk in chunks]
+    total_weight = sum(weights)
+
+    elapsed = 0
+
+    for chunk, weight in zip(chunks, weights):
+        segment_duration = duration * weight / total_weight
+
+        if elapsed <= scene_time < elapsed + segment_duration:
+            return chunk
+
+        elapsed += segment_duration
+
+    return chunks[-1]
 
 def create_animation_frame(
     scene,
@@ -1095,6 +1129,8 @@ def create_animation_frame(
     total_scenes,
     scene_time,
     output_path,
+    narration,
+    duration,
 ):
     image = Image.new(
         "RGB",
@@ -1213,6 +1249,66 @@ def create_animation_frame(
             highlighted,
             scene_time,
         )
+    # Synchronized narration captions
+    caption = get_caption_for_time(
+        narration,
+        duration,
+        scene_time,
+    )
+
+    if caption:
+        caption_font = get_font(22, True)
+
+        caption_lines = textwrap.wrap(
+            caption,
+            width=72,
+        )[:2]
+
+        caption_text = "\n".join(caption_lines)
+
+        caption_box = draw.multiline_textbbox(
+            (0, 0),
+            caption_text,
+            font=caption_font,
+            spacing=6,
+            align="center",
+        )
+
+        caption_width = caption_box[2] - caption_box[0]
+        caption_height = caption_box[3] - caption_box[1]
+
+        panel_width = min(caption_width + 60, 1150)
+        panel_height = 65
+
+        panel_x = (WIDTH - panel_width) // 2
+        panel_y = 495
+
+        draw.rounded_rectangle(
+            (
+                panel_x,
+                panel_y,
+                panel_x + panel_width,
+                panel_y + panel_height,
+            ),
+            radius=14,
+            fill=(5, 12, 28),
+            outline=(65, 125, 210),
+            width=2,
+        )
+
+        draw.multiline_text(
+            (
+                WIDTH // 2,
+                panel_y + (panel_height - caption_height) // 2,
+            ),
+            caption_text,
+            font=caption_font,
+            fill=(255, 255, 255),
+            anchor="ma",
+            spacing=6,
+            align="center",
+        )
+
 
     # Short on-screen labels
     labels = scene.get("on_screen_text", [])
@@ -1361,6 +1457,8 @@ def render_animated_scene(
             total_scenes,
             scene_time,
             frame_path,
+            narration,
+            duration,
         )
 
     command = [
@@ -1611,5 +1709,181 @@ def render_storyboard_video(
         )
 
     print("Final video created successfully!")
+
+    return str(output)
+
+
+def render_remotion_storyboard_video(
+    storyboard: dict,
+    output_path: str,
+    audio_generator,
+):
+    """
+    Render storyboard visuals with Remotion, generate scene
+    narration with Fish Audio, and combine everything with FFmpeg.
+    """
+
+    check_ffmpeg()
+
+    scenes = storyboard.get("scenes", [])
+
+    if not scenes:
+        raise RuntimeError("The storyboard contains no scenes.")
+
+    output = Path(output_path).resolve()
+    output.parent.mkdir(parents=True, exist_ok=True)
+
+    # Locate the Remotion project.
+    project_root = Path(__file__).resolve().parents[3]
+    remotion_dir = project_root / "remotion-renderer"
+
+    if not (remotion_dir / "package.json").exists():
+        raise FileNotFoundError(
+            f"Remotion project not found: {remotion_dir}"
+        )
+
+    if not (remotion_dir / "node_modules").exists():
+        raise RuntimeError(
+            "Remotion dependencies are missing. "
+            "Run npm install inside remotion-renderer."
+        )
+
+    with tempfile.TemporaryDirectory() as temp_folder:
+        temp = Path(temp_folder)
+
+        # Copy the storyboard so the saved MongoDB data is untouched.
+        render_storyboard = copy.deepcopy(storyboard)
+
+        audio_paths = []
+
+        # Generate narration and measure its real duration.
+        for index, scene in enumerate(
+            render_storyboard["scenes"],
+            start=1,
+        ):
+            narration = str(scene.get("narration", "")).strip()
+
+            if not narration:
+                raise RuntimeError(
+                    f"Scene {index} has no narration."
+                )
+
+            audio_path = temp / f"scene_{index:03d}.mp3"
+
+            print(
+                f"Generating Fish Audio narration "
+                f"for scene {index}/{len(scenes)}..."
+            )
+
+            audio_generator(narration, str(audio_path))
+
+            if not audio_path.exists():
+                raise RuntimeError(
+                    f"Audio was not created for scene {index}."
+                )
+
+            duration = get_audio_duration(audio_path)
+
+            if duration <= 0:
+                raise RuntimeError(
+                    f"Invalid audio duration for scene {index}."
+                )
+
+            scene["audio_duration_seconds"] = duration
+            audio_paths.append(audio_path)
+
+        # Save the storyboard as JSON for Remotion.
+        props_path = temp / "storyboard-props.json"
+
+        with open(props_path, "w", encoding="utf-8") as file:
+            json.dump(
+                {"storyboard": render_storyboard},
+                file,
+                ensure_ascii=False,
+            )
+
+        silent_video = temp / "remotion-video.mp4"
+
+        # Render all storyboard scenes using Remotion.
+        remotion_command = [
+            "npx.cmd",
+            "remotion",
+            "render",
+            "src/index.ts",
+            "StoryboardComp",
+            str(silent_video),
+            "--props",
+            str(props_path),
+            "--codec",
+            "h264",
+            "--concurrency",
+            "75%",
+            "--overwrite",
+        ]
+
+        print("Remotion is rendering the storyboard...")
+
+        result = subprocess.run(
+            remotion_command,
+            cwd=str(remotion_dir),
+            capture_output=True,
+            text=True,
+            shell=True,
+        )
+
+        if result.returncode != 0:
+            raise RuntimeError(
+                "Remotion rendering failed:\n"
+                + (result.stderr or result.stdout)[-5000:]
+            )
+
+        if not silent_video.exists():
+            raise RuntimeError(
+                "Remotion did not create its video output."
+            )
+
+        # Build an FFmpeg filter that joins all narration clips.
+        filter_inputs = "".join(
+            f"[{index + 1}:a]"
+            for index in range(len(audio_paths))
+        )
+
+        filter_complex = (
+            f"{filter_inputs}"
+            f"concat=n={len(audio_paths)}:v=0:a=1[aout]"
+        )
+
+        # Combine the Remotion video and narration.
+        command = [
+            str(FFMPEG_EXE),
+            "-y",
+            "-i", str(silent_video),
+        ]
+
+        for audio_path in audio_paths:
+            command.extend(["-i", str(audio_path)])
+
+        command.extend([
+            "-filter_complex", filter_complex,
+            "-map", "0:v:0",
+            "-map", "[aout]",
+            "-c:v", "copy",
+            "-c:a", "aac",
+            "-b:a", "192k",
+            "-shortest",
+            "-movflags", "+faststart",
+            str(output),
+        ])
+
+        print("Combining Remotion visuals and Fish Audio narration...")
+
+        subprocess.run(
+            command,
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+
+    print("Remotion video created successfully!")
 
     return str(output)

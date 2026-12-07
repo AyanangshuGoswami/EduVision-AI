@@ -13,15 +13,19 @@ from app.core.config import settings
 from app.db.mongo import get_database
 from app.services.pdf_service import extract_pdf_text, extract_pdf_pages
 from app.services.gemini_service import (
-    detect_topics,
     detect_topics_from_pages,
     generate_topic_lesson,
+)
+from app.services.rag_service import (
+    store_document_chunks,
+    answer_question,
 )
 from app.services.fish_audio_service import generate_audio
 from app.services.video_service import (
     generate_storyboard,
-    render_storyboard_video,
+    render_remotion_storyboard_video,
 )
+
 
 router = APIRouter(prefix="/projects", tags=["projects"])
 
@@ -32,6 +36,9 @@ class AudioRequest(BaseModel):
 
 class StoryboardRequest(BaseModel):
     lesson: dict
+
+class AskRequest(BaseModel):
+    question: str
 
 
 PDF_MAGIC = b"%PDF"
@@ -64,6 +71,8 @@ def serialize_project(doc: dict) -> dict:
         "page_count": doc.get("page_count"),
         "topics": doc.get("topics", []),
         "summary": doc.get("summary"),
+        "rag_status": doc.get("rag_status", "not_started"),
+        "rag_chunk_count": doc.get("rag_chunk_count", 0),
     }
 
 
@@ -123,6 +132,8 @@ async def upload_pdf(file: UploadFile = File(...)):
         "created_at": now,
         "updated_at": now,
         "topics": [],
+        "rag_status": "not_started",
+        "rag_chunk_count": 0,
     }
 
     result = await get_database().projects.insert_one(doc)
@@ -190,21 +201,20 @@ async def delete_project(project_id: str):
         )
 
     upload_root = Path(settings.upload_dir)
-
     files_to_delete = []
 
-    # Original uploaded PDF
+    # Original uploaded PDF.
     stored_path = doc.get("stored_path")
     if stored_path:
         files_to_delete.append(stored_path)
 
-    # Videos generated for this project's topics
+    # Videos generated for this project's topics.
     for topic in doc.get("topics", []):
         video_path = topic.get("video_path")
         if video_path:
             files_to_delete.append(video_path)
 
-    # Delete associated files safely
+    # Delete associated files safely.
     try:
         for file_path in set(files_to_delete):
             remove_project_file(file_path, upload_root)
@@ -217,10 +227,15 @@ async def delete_project(project_id: str):
             detail="Could not delete all project files. Please try again."
         )
 
-    # Delete the project record from MongoDB
-    await db.projects.delete_one(
-        {"_id": project_object_id}
-    )
+    # Delete all RAG chunks associated with this project.
+    await db.document_chunks.delete_many({
+        "project_id": project_id
+    })
+
+    # Delete the project record.
+    await db.projects.delete_one({
+        "_id": project_object_id
+    })
 
     return {
         "message": "Project and its stored PDF/video files deleted successfully.",
@@ -237,9 +252,10 @@ async def analyze_project(project_id: str):
         )
 
     db = get_database()
+    project_object_id = ObjectId(project_id)
 
     doc = await db.projects.find_one(
-        {"_id": ObjectId(project_id)}
+        {"_id": project_object_id}
     )
 
     if not doc:
@@ -249,8 +265,7 @@ async def analyze_project(project_id: str):
         )
 
     try:
-        # Extract selectable text and rendered images
-        # from every page of the PDF.
+        # Extract selectable text and rendered page images.
         page_count, pages = extract_pdf_pages(
             doc["stored_path"]
         )
@@ -266,14 +281,20 @@ async def analyze_project(project_id: str):
             for page in pages
         )
 
+        # Reconstruct page-aware text for RAG ingestion.
+        document_text = "\n\n".join(
+            f"[PAGE {page['page_number']}]\n{page.get('text', '')}"
+            for page in pages
+            if page.get("text", "").strip()
+        )
+
         print(
             f"Starting visual PDF analysis: "
             f"{page_count} pages, "
             f"{total_text_characters} extracted text characters."
         )
 
-        # Gemini analyzes both the page text and page images.
-        # Four pages are processed in each request.
+        # Gemini analyzes both page text and page images.
         analysis = await asyncio.to_thread(
             detect_topics_from_pages,
             pages
@@ -287,10 +308,40 @@ async def analyze_project(project_id: str):
                 "in the document."
             )
 
+        # Initialize RAG status.
+        rag_status = "no_text"
+        rag_chunk_count = 0
+        rag_error = None
+
+        # Generate and store RAG embeddings.
+        if document_text.strip():
+            try:
+
+                rag_chunk_count = await store_document_chunks(
+                    project_id,
+                    document_text,
+                )
+
+                rag_status = "ready"
+
+                print(
+                    f"RAG ingestion completed successfully. "
+                    f"Chunks stored: {rag_chunk_count}"
+                )
+
+            except Exception as rag_exc:
+                rag_status = "failed"
+                rag_error = str(rag_exc)[:1000]
+
+                print(
+                    f"RAG ingestion failed: {rag_error}"
+                )
+
+        # Save analysis and RAG status.
         now = datetime.now(timezone.utc)
 
         await db.projects.update_one(
-            {"_id": ObjectId(project_id)},
+            {"_id": project_object_id},
             {
                 "$set": {
                     "status": "analyzed",
@@ -301,6 +352,9 @@ async def analyze_project(project_id: str):
                         "document_title",
                         ""
                     ),
+                    "rag_status": rag_status,
+                    "rag_chunk_count": rag_chunk_count,
+                    "rag_error": rag_error,
                     "updated_at": now,
                 },
                 "$unset": {
@@ -310,7 +364,7 @@ async def analyze_project(project_id: str):
         )
 
         updated = await db.projects.find_one(
-            {"_id": ObjectId(project_id)}
+            {"_id": project_object_id}
         )
 
         print(
@@ -327,7 +381,7 @@ async def analyze_project(project_id: str):
         print(f"PDF analysis failed: {exc}")
 
         await db.projects.update_one(
-            {"_id": ObjectId(project_id)},
+            {"_id": project_object_id},
             {
                 "$set": {
                     "status": "analysis_failed",
@@ -342,6 +396,191 @@ async def analyze_project(project_id: str):
             detail=f"Analysis failed: {exc}"
         )
 
+@router.post("/{project_id}/reindex")
+async def reindex_project_document(project_id: str):
+    """Rebuild RAG chunks without changing existing topics or videos."""
+
+    if not ObjectId.is_valid(project_id):
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid project ID."
+        )
+
+    db = get_database()
+    project_object_id = ObjectId(project_id)
+
+    doc = await db.projects.find_one(
+        {"_id": project_object_id}
+    )
+
+    if not doc:
+        raise HTTPException(
+            status_code=404,
+            detail="Project not found."
+        )
+
+    stored_path = doc.get("stored_path")
+
+    if not stored_path or not Path(stored_path).is_file():
+        raise HTTPException(
+            status_code=404,
+            detail="Original PDF file not found."
+        )
+
+    try:
+        # Extract the existing PDF without regenerating topics.
+        page_count, pages = await asyncio.to_thread(
+            extract_pdf_pages,
+            stored_path
+        )
+
+        if not pages:
+            raise HTTPException(
+                status_code=422,
+                detail="Could not extract pages from this PDF."
+            )
+
+        document_text = "\n\n".join(
+            f"[PAGE {page['page_number']}]\n{page.get('text', '')}"
+            for page in pages
+            if page.get("text", "").strip()
+        )
+
+        if not document_text.strip():
+            await db.projects.update_one(
+                {"_id": project_object_id},
+                {
+                    "$set": {
+                        "rag_status": "no_text",
+                        "rag_chunk_count": 0,
+                        "rag_error": "No readable PDF text found.",
+                        "updated_at": datetime.now(timezone.utc),
+                    }
+                }
+            )
+
+            raise HTTPException(
+                status_code=422,
+                detail="No readable text found in this PDF."
+            )
+
+        # Generate embeddings and replace this project's RAG chunks.
+        chunk_count = await store_document_chunks(
+            project_id,
+            document_text
+        )
+
+        now = datetime.now(timezone.utc)
+
+        # Update only RAG-related fields.
+        await db.projects.update_one(
+            {"_id": project_object_id},
+            {
+                "$set": {
+                    "rag_status": "ready",
+                    "rag_chunk_count": chunk_count,
+                    "rag_error": None,
+                    "updated_at": now,
+                }
+            }
+        )
+
+        return {
+            "message": "PDF successfully indexed for AI question answering.",
+            "project_id": project_id,
+            "rag_status": "ready",
+            "rag_chunk_count": chunk_count,
+        }
+
+    except HTTPException:
+        raise
+
+    except Exception as exc:
+        error_message = str(exc)[:1000]
+
+        await db.projects.update_one(
+            {"_id": project_object_id},
+            {
+                "$set": {
+                    "rag_status": "failed",
+                    "rag_error": error_message,
+                    "updated_at": datetime.now(timezone.utc),
+                }
+            }
+        )
+
+        print(f"RAG re-indexing failed: {error_message}")
+
+        raise HTTPException(
+            status_code=502,
+            detail="Could not index this PDF. Please try again."
+        )
+
+    
+@router.post("/{project_id}/ask")
+async def ask_project_question(
+    project_id: str,
+    request: AskRequest,
+):
+    if not ObjectId.is_valid(project_id):
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid project ID."
+        )
+
+    question = request.question.strip()
+
+    if not question:
+        raise HTTPException(
+            status_code=400,
+            detail="Question cannot be empty."
+        )
+
+    if len(question) > 2000:
+        raise HTTPException(
+            status_code=400,
+            detail="Question cannot exceed 2000 characters."
+        )
+
+    db = get_database()
+
+    doc = await db.projects.find_one(
+        {"_id": ObjectId(project_id)}
+    )
+
+    if not doc:
+        raise HTTPException(
+            status_code=404,
+            detail="Project not found."
+        )
+
+    if doc.get("rag_status") != "ready":
+        raise HTTPException(
+            status_code=409,
+            detail="PDF is not ready for question answering."
+        )
+
+    try:
+        result = await answer_question(
+            project_id=project_id,
+            question=question,
+        )
+
+        return {
+            "project_id": project_id,
+            "question": question,
+            "answer": result["answer"],
+            "source_pages": result["source_pages"],
+            "insufficient_context": result["insufficient_context"],
+        }
+
+    except Exception as exc:
+        print(f"RAG question answering failed: {exc}")
+
+        raise HTTPException(
+            status_code=502,
+            detail="Could not generate an answer. Please try again."
+        )
 
 @router.post("/{project_id}/topics/{topic_index}/lesson")
 async def generate_lesson_for_topic(
@@ -577,7 +816,7 @@ async def generate_video_for_topic(
 
     try:
         await asyncio.to_thread(
-            render_storyboard_video,
+            render_remotion_storyboard_video,
             storyboard,
             str(video_path),
             generate_audio,

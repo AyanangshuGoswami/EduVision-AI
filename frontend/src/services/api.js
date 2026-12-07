@@ -29,12 +29,12 @@ export const api = {
   projects: () => request("/projects"),
 
   upload: (file) => {
-    const body = new FormData();
-    body.append("file", file);
+    const form = new FormData();
+    form.append("file", file);
 
     return request("/projects/upload", {
       method: "POST",
-      body,
+      body: form,
     });
   },
 
@@ -53,29 +53,61 @@ export const api = {
       method: "POST",
     }),
 
+  // Ask questions about the uploaded PDF using RAG.
+  askQuestion: (id, question) =>
+    request(`/projects/${id}/ask`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ question }),
+    }),
+
+  // Generate storyboard for a specific topic.
   generateStoryboard: (id, topicIndex, lesson) =>
-    request(`/projects/${id}/topics/${topicIndex}/storyboard`, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({ lesson }),
-    }),
+    request(
+      `/projects/${id}/topics/${topicIndex}/storyboard`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          lesson,
+        }),
+      }
+    ),
 
-  generateAudio: (id, topicIndex, text) =>
-    requestBlob(`/projects/${id}/topics/${topicIndex}/audio`, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({ text }),
-    }),
+  // Generate audio for a specific topic.
+  generateAudio: (id, topicIndex, lesson) =>
+    requestBlob(
+      `/projects/${id}/topics/${topicIndex}/audio`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          text:
+            typeof lesson === "string"
+              ? lesson
+              : lesson?.teacher_script || "",
+        }),
+      }
+    ),
 
+  // Generate and receive the rendered video.
   generateVideo: (id, topicIndex) =>
-    requestBlob(`/projects/${id}/topics/${topicIndex}/video`, {
-      method: "POST",
-    }),
+    requestBlob(
+      `/projects/${id}/topics/${topicIndex}/video`,
+      {
+        method: "POST",
+      }
+    ),
 
+  // Retrieve an already-generated topic video.
   getVideo: (id, topicIndex) =>
-    requestBlob(`/projects/${id}/topics/${topicIndex}/video`),
+    requestBlob(
+      `/projects/${id}/topics/${topicIndex}/video`
+    ),
 };

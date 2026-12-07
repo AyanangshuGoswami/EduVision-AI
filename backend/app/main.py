@@ -12,9 +12,13 @@ from app.db.mongo import connect_to_mongo, close_mongo_connection
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     Path(settings.upload_dir).mkdir(parents=True, exist_ok=True)
+
     await connect_to_mongo()
-    yield
-    await close_mongo_connection()
+
+    try:
+        yield
+    finally:
+        await close_mongo_connection()
 
 
 app = FastAPI(
