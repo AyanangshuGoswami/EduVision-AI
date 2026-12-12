@@ -7,6 +7,7 @@ import {
   Video, WandSparkles, Mic
 } from "lucide-react";
 import { api } from "./services/api";
+import LandingPage from "./components/landing/EduvisionLanding";
 
 const dateLabel = (v) =>
   new Date(v).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
@@ -34,7 +35,7 @@ export default function App() {
 
   const fromHash = () => {
     const h = window.location.hash.slice(1);
-    return h in VIEWS ? h : "dashboard";
+    return h in VIEWS ? h : "home";
   };
 
   const [view, setView] = useState(fromHash);
@@ -539,6 +540,8 @@ export default function App() {
       .map((t, i) => ({ p, t, i }))
       .filter((x) => x.t.storyboard?.scenes?.length)
   );
+
+  if (view === "home") return <LandingPage />;
 
   return (
     <div className="shell">
